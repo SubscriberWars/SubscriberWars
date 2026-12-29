@@ -6,13 +6,42 @@ const initial = platforms[requested] ? requested : (platforms[localStorage.getIt
 $('platform').value = initial;
 $('query').value = params.get('q') || '';
 const youtubeMode = $('youtube-mode');
-youtubeMode.value = ['api', 'estimate'].includes(params.get('type')) ? params.get('type') : (localStorage.getItem('sw:search:youtube-mode') || 'estimate');
+function getPlatformConfig(platform) {
+  const cfg = platforms[platform];
+
+  if (!cfg) return null;
+
+  if (cfg.modes) {
+    return {
+      ...cfg,
+      ...cfg.modes[youtubeMode.value]
+    };
+  }
+
+  return cfg;
+}
+const youtubeModes = Object.keys(platforms.youtube.modes);
+const requestedMode = params.get('type');
+const savedMode = localStorage.getItem('sw:search:youtube-mode');
+
+youtubeMode.value = youtubeModes.includes(requestedMode)
+  ? requestedMode
+  : youtubeModes.includes(savedMode)
+    ? savedMode
+    : 'estimate';
 function updateModeVisibility() { $('youtube-mode-wrap').hidden = $('platform').value !== 'youtube'; }
 updateModeVisibility();
 youtubeMode.addEventListener('change', () => {
+  const platform = $('platform').value;
+  const query = $('query').value.trim();
+
   localStorage.setItem('sw:search:youtube-mode', youtubeMode.value);
-  updateURL($('platform').value, $('query').value.trim());
-  render(currentUsers);
+
+  updateURL(platform, query);
+
+  if (query) {
+    search(query, platform);
+  }
 });
 let currentUsers = [];
 let controller;
@@ -28,7 +57,33 @@ function extract(data) {
 }
 function normalise(item, platform) {
   const d = item?.data || item?.user || item?.channel || item?.author || item?.snippet || item.users || item.channelData || item;
-  const rawId = pick(d?.channelId, d?.channel_id, d?.userId, d?.user_id, d?.id?.channelId, d?.id?.channel_id, d.itemsid, d?._id, typeof d?.id === 'string' || typeof d?.id === 'number' ? d.id : null);
+  const isVideo = platform === 'youtube' &&
+    ['video', 'video-estimate'].includes(youtubeMode.value);
+
+  const rawId = isVideo
+    ? pick(
+      item?.id?.videoId,
+      item?.videoId,
+      d?.videoId,
+      d?.video_id,
+      d?.id?.videoId,
+      typeof item?.id === 'string' ? item.id : null,
+      typeof d?.id === 'string' ? d.id : null
+    )
+    : pick(
+      d?.channelId,
+      d?.channel_id,
+      d?.userId,
+      d?.user_id,
+      d?.id?.channelId,
+      d?.id?.channel_id,
+      item?.id?.channelId,
+      d.itemsid,
+      d?._id,
+      typeof d?.id === 'string' || typeof d?.id === 'number'
+        ? d.id
+        : null
+    );
   const rawUsername = pick(d?.uniqueId, d?.unique_id, d?.username, d?.login, d?.display_id, d?.handle, d?.screen_name, d?.customUrl, d?.uid, d?.channelHandle);
   const id = rawId == null ? '' : String(rawId);
   const username = rawUsername == null ? '' : String(rawUsername).replace(/^@/, '');
@@ -37,23 +92,51 @@ function normalise(item, platform) {
   const avatar = pick(d?.avatar?.url, d?.avatar?.url_list?.[0], d?.avatar_medium?.url_list?.[0], d?.avatarMedium, d?.pfp, d?.avatar_url, d?.profile_image_url, d?.profileImageUrl, d?.thumbnail?.url, d?.thumbnails?.default?.url, d?.thumbnails?.medium?.url, d?.profile_image, d?.avatar, d?.channelProfile);
   const avatarURL = platform === 'pickax' && typeof avatar === 'string'
     ? avatar.replace(/^https?:\/\/(?:www\.)?/, 'https://')
-            .replace(/^img\.pickax\.com\//, 'https://img.pickax.com/')
+      .replace(/^img\.pickax\.com\//, 'https://img.pickax.com/')
     : avatar;
-  const count = pick(d?.subscriberCount, d?.subscribers, d?.followerCount, d?.followers, d?.followers_count, d?.statistics?.subscriberCount, d?.stats?.followers);
-  return { id, username, name: String(name || 'Unknown'), handle, avatar: typeof avatarURL === 'string' ? avatarURL : '', count, platform};
+  const count = isVideo
+    ? pick(
+      d?.viewCount,
+      d?.views,
+      d?.statistics?.viewCount,
+      item?.statistics?.viewCount
+    )
+    : pick(
+      d?.subscriberCount,
+      d?.subscribers,
+      d?.followerCount,
+      d?.followers,
+      d?.followers_count,
+      d?.statistics?.subscriberCount,
+      d?.stats?.followers
+    );
+  return { id, username, name: String(name || 'Unknown'), handle, avatar: typeof avatarURL === 'string' ? avatarURL : '', count, platform };
 }
 
 function accountIdentifier(user) {
-  const cfg = platforms[user.platform];
-  return cfg.identifier === 'username' ? user.username : user.id;
+  const cfg = getPlatformConfig(user.platform);
 
+  return cfg.identifier === 'username'
+    ? user.username
+    : user.id;
 }
+
 function counterURL(user) {
-  const cfg = platforms[user.platform];
+  const cfg = getPlatformConfig(user.platform);
+
   const url = new URL('/counter.html', location.origin);
+
   url.searchParams.set('platform', user.platform);
-  url.searchParams.set(cfg.counterParam || 'channel', accountIdentifier(user));
-  if (user.platform === 'youtube') url.searchParams.set('type', youtubeMode.value);
+
+  url.searchParams.set(
+    cfg.counterParam || 'channel',
+    accountIdentifier(user)
+  );
+
+  if (user.platform === 'youtube') {
+    url.searchParams.set('type', youtubeMode.value);
+  }
+
   return url.href;
 }
 
@@ -72,8 +155,28 @@ function render(users) {
     const title = document.createElement('div'); title.className = 'card-title'; title.textContent = user.name;
     const handle = document.createElement('div'); handle.className = 'card-handle'; handle.textContent = user.handle ? (user.handle.startsWith('@') ? user.handle : '@' + user.handle) : user.id;
     body.append(title, handle);
-    if (user.count !== null && user.count !== undefined && user.count !== '' && Number.isFinite(Number(user.count))) {
-      const count = document.createElement('div'); count.className = 'card-count'; count.textContent = Number(user.count).toLocaleString('en-GB') + ' followers / subscribers'; body.append(count);
+    if (
+      user.count !== null &&
+      user.count !== undefined &&
+      user.count !== '' &&
+      Number.isFinite(Number(user.count))
+    ) {
+      const count = document.createElement('div');
+      count.className = 'card-count';
+
+      const isVideo = platform === 'youtube' &&
+    ['video', 'video-estimate'].includes(youtubeMode.value);
+
+      const label = isVideo
+        ? 'views'
+        : user.platform === 'youtube'
+          ? 'subscribers'
+          : 'followers';
+
+      count.textContent =
+        Number(user.count).toLocaleString('en-GB') + ' ' + label;
+
+      body.append(count);
     }
     const arrow = document.createElement('span'); arrow.className = 'card-arrow'; arrow.textContent = '›'; arrow.setAttribute('aria-hidden', 'true');
     card.append(avatar, body, arrow); container.append(card);
@@ -85,7 +188,7 @@ function setStatus(message) { $('status').textContent = message; }
 
 async function search(query, platform) {
   controller?.abort(); controller = new AbortController(); const signal = controller.signal;
-  const cfg = platforms[platform];
+  const cfg = getPlatformConfig(platform);
   $('search-button').disabled = true;
   $('results').replaceChildren(); $('empty').hidden = true; setStatus('Searching ' + cfg.label + '…');
   //kick NO Search
@@ -171,13 +274,13 @@ function directUsernameLookup(platform, query) {
 }
 
 function fixImageURL(url) {
-    if (!url || typeof url !== 'string') return '';
+  if (!url || typeof url !== 'string') return '';
 
-    if (url.startsWith('img.pickax.com/')) {
-        return `https://${url}`;
-    }
+  if (url.startsWith('img.pickax.com/')) {
+    return `https://${url}`;
+  }
 
-    return url;
+  return url;
 }
 
 function updateURL(platform, q) { const url = new URL(location.href); url.searchParams.set('platform', platform); if (platform === 'youtube') url.searchParams.set('type', youtubeMode.value); else url.searchParams.delete('type'); if (q) url.searchParams.set('q', q); else url.searchParams.delete('q'); history.replaceState(null, '', url); }

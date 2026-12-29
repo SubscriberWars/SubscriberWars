@@ -3,7 +3,37 @@ export const config = {
         label: 'YouTube',
         accent: '#f00000',
         unit: 'Subscribers',
-        interval: 2000
+        interval: 2000,
+        counterParam: 'channel',
+        showVideos: true,
+
+        modes: {
+            estimate: {
+                unit: 'Subscribers',
+                interval: 2000
+            },
+            api: {
+                unit: 'Subscribers',
+                interval: 2000
+            },
+            next: {
+                unit: 'Subscribers',
+                interval: 2000
+            },
+            video: {
+                unit: 'Views',
+                interval: 10000,
+                counterParam: 'video',
+                showVideos: false
+            },
+
+            'video-estimate': {
+                unit: 'Views (estimated)',
+                interval: 2000,
+                counterParam: 'video',
+                showVideos: false
+            }
+        }
     },
     tiktok: {
         label: 'TikTok',
@@ -66,3 +96,16 @@ export const config = {
         interval: 10000
     }
 };
+
+export function getConfig(platform, mode) {
+    if (!Object.hasOwn(config, platform)) return null;
+
+    const cfg = config[platform];
+
+    return {
+        counterParam: 'channel',
+        showVideos: true,
+        ...cfg,
+        ...(cfg.modes?.[mode] || {})
+    };
+}
